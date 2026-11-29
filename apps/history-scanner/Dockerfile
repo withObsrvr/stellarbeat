@@ -6,7 +6,7 @@ FROM rust:1.91-alpine AS archivist-builder
 
 RUN apk add --no-cache musl-dev
 
-RUN cargo install stellar-archivist --version 28.0.0 --locked --root /usr/local
+RUN cargo install stellar-archivist --version 30.0.0 --locked --root /usr/local
 
 # Build the Node.js application
 FROM node:20-alpine AS app-builder

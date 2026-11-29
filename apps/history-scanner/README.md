@@ -137,6 +137,9 @@ This command starts the scanning process. It will:
 | `COORDINATOR_API_BASE_URL` | URL of the coordinator service    | -       |
 | `COORDINATOR_API_USERNAME` | Username for coordinator API auth | -       |
 | `COORDINATOR_API_PASSWORD` | Password for coordinator API auth | -       |
+| `WORKER_ID` | Worker identity reported to the coordinator | process-derived |
+| `USE_STELLAR_ARCHIVIST` | Use the bundled `stellar-archivist` binary | `false` |
+| `STELLAR_ARCHIVIST_PATH` | Path to the archivist binary | `stellar-archivist` |
 
 ### Performance Settings
 
