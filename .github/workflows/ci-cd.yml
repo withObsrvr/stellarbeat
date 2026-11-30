@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     services:
       postgres:
         image: postgres:15
@@ -72,9 +72,32 @@ jobs:
           go install github.com/stellar/go-stellar-sdk/tools/stellar-archivist@latest
           echo "$(go env GOPATH)/bin" >> $GITHUB_PATH
       - name: Install dependencies
+        run: pnpm install
+      - name: Clear invalid executable-stack flag from sodium-native prebuilds
         run: |
-          pnpm install
-          pnpm build
+          sudo apt-get update
+          sudo apt-get install --yes patchelf
+
+          mapfile -d '' addons < <(find node_modules/.pnpm -type f \
+            -path '*/node_modules/sodium-native/prebuilds/linux-x64/sodium-native.node' \
+            -print0)
+          if [ "${#addons[@]}" -eq 0 ]; then
+            echo "No Linux x64 sodium-native prebuild found" >&2
+            exit 1
+          fi
+
+          for addon in "${addons[@]}"; do
+            patchelf --clear-execstack "$addon"
+            stack_header=$(readelf -lW "$addon" | awk '$1 == "GNU_STACK" { print; found=1 } END { if (!found) exit 1 }')
+            case "$stack_header" in
+              *RWE*)
+                echo "Executable stack flag remains on $addon" >&2
+                exit 1
+                ;;
+            esac
+          done
+      - name: Build workspace
+        run: pnpm build
       - name: Run unit tests
         run: pnpm test:unit
       - name: Run integration tests
