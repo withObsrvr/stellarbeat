@@ -67,28 +67,63 @@ class InMemoryEndpointCandidateRepository
 		return candidate;
 	}
 
-	async saveObservation(
-		observation: EndpointProbeObservation
-	): Promise<EndpointProbeObservation> {
-		observation.id = `observation-${this.observations.length + 1}`;
-		this.observations.push(observation);
-		return observation;
-	}
-
-	async saveCandidates(
-		candidates: ValidatorEndpointCandidate[]
+	async findForConnectionAttempts(
+		networkId: string,
+		attempts: ConnectionAttempt[]
 	): Promise<ValidatorEndpointCandidate[]> {
-		this.writeCalls++;
-		for (const candidate of candidates) await this.saveCandidate(candidate);
-		return candidates;
+		return this.candidates.filter(
+			(candidate) =>
+				candidate.networkId === networkId &&
+				candidate.enabled &&
+				attempts.some(
+					(attempt) =>
+						candidate.ip === attempt.ip &&
+						candidate.port === attempt.port &&
+						(!['persisted_node', 'peer_gossip'].includes(candidate.source) ||
+							(attempt.outcome === 'authenticated' &&
+								candidate.expectedPublicKey === attempt.remotePublicKey) ||
+							(candidate.source === 'peer_gossip' &&
+								candidate.expectedPublicKey === null))
+				)
+		);
 	}
 
-	async saveObservations(
+	async findRecentlyFailedGossipAddresses(
+		networkId: string,
+		cutoff: Date
+	): Promise<Set<string>> {
+		const candidates = await this.findForNetwork(networkId);
+		return new Set(
+			candidates
+				.filter(
+					(failed) =>
+						failed.source === 'peer_gossip' &&
+						failed.state === 'failed' &&
+						failed.ip &&
+						failed.lastAttemptedAt &&
+						failed.lastAttemptedAt >= cutoff &&
+						!candidates.some(
+							(other) =>
+								other.ip === failed.ip &&
+								other.port === failed.port &&
+								other.enabled &&
+								(other.lastSuccessfulAuthenticationAt ||
+									!['peer_gossip', 'persisted_node'].includes(other.source))
+						)
+				)
+				.map((candidate) => `${candidate.ip}:${candidate.port}`)
+		);
+	}
+
+	async saveAttemptBatch(
+		discovered: ValidatorEndpointCandidate[],
+		updated: ValidatorEndpointCandidate[],
 		observations: EndpointProbeObservation[]
 	): Promise<void> {
 		this.writeCalls++;
-		for (const observation of observations)
-			await this.saveObservation(observation);
+		for (const candidate of [...discovered, ...updated])
+			await this.saveCandidate(candidate);
+		this.observations.push(...observations);
 	}
 }
 
@@ -224,6 +259,37 @@ describe('EndpointCandidateManager', () => {
 		expect(repository.observations).toHaveLength(3);
 	});
 
+	it('accepts the authenticated declaration when several validators share a probe address', async () => {
+		const ip = '20.187.166.130';
+		const candidates = await Promise.all(
+			MARKETNODE_KEYS.map((expectedPublicKey) =>
+				manager.upsert({
+					networkId: 'test',
+					expectedPublicKey,
+					ip,
+					port: 11625,
+					source: 'toml_declaration'
+				})
+			)
+		);
+		const attempt = authenticatedAttempt(ip, MARKETNODE_KEYS[0]);
+		probeService.probe.mockResolvedValue(attempt);
+
+		expect(await manager.probePendingCandidates(candidates)).toEqual([attempt]);
+		expect(probeService.probe).toHaveBeenCalledTimes(1);
+		expect(candidates.map((candidate) => candidate.state)).toEqual([
+			'authenticated',
+			'quarantined',
+			'quarantined'
+		]);
+		expect(repository.observations).toHaveLength(1);
+		expect(repository.observations[0]).toMatchObject({
+			candidateId: candidates[0].id,
+			outcome: 'authenticated',
+			remotePublicKey: MARKETNODE_KEYS[0]
+		});
+	});
+
 	it('quarantines an endpoint that authenticates as a different key', async () => {
 		const candidate = await manager.upsert({
 			networkId: 'test',
@@ -326,20 +392,68 @@ describe('EndpointCandidateManager', () => {
 
 		await manager.recordConnectionAttempts(attempts);
 
-		//Two candidate writes (discovered, then touched) and one observation
-		//write, regardless of how many attempts the crawl reported. Per-attempt
-		//persistence is what made a scan take twenty minutes.
-		expect(repository.writeCalls).toBe(3);
+		expect(repository.writeCalls).toBe(1);
 		expect(repository.observations.length).toBe(attempts.length);
 		expect(
 			repository.observations.every((observation) => observation.candidateId)
 		).toBe(true);
 	});
 
+	it('records one failed attempt for an address with many historical keys', async () => {
+		const ip = '203.0.113.12';
+		const historical = await Promise.all(
+			MARKETNODE_KEYS.map((expectedPublicKey) =>
+				manager.upsert({
+					networkId: 'test',
+					expectedPublicKey,
+					ip,
+					port: 11625,
+					source: 'persisted_node'
+				})
+			)
+		);
+		const attempt = failedAttempt(ip);
+		await manager.recordConnectionAttempts([attempt], 'scan');
+		expect(repository.observations).toHaveLength(1);
+		expect(repository.observations[0]).toMatchObject({
+			scanId: 'scan',
+			outcome: 'tcp_refused'
+		});
+		expect(
+			historical.every(
+				(candidate) =>
+					candidate.state === 'unverified' && !candidate.lastAttemptedAt
+			)
+		).toBe(true);
+		expect(
+			await manager.getRecentlyFailedGossipAddresses(attempt.completedAt)
+		).toEqual(new Set([`${ip}:11625`]));
+		expect(
+			await manager.getRecentlyFailedGossipAddresses(
+				new Date(attempt.completedAt.getTime() + 15 * 60_000 + 1)
+			)
+		).toEqual(new Set());
+
+		await manager.recordConnectionAttempts([
+			authenticatedAttempt(ip, MARKETNODE_KEYS[1])
+		]);
+		expect(historical.map((candidate) => candidate.state)).toEqual([
+			'unverified',
+			'authenticated',
+			'unverified'
+		]);
+		expect(repository.observations).toHaveLength(2);
+		expect(repository.observations[1].candidateId).toBe(historical[1].id);
+		expect(
+			await manager.getRecentlyFailedGossipAddresses(attempt.completedAt)
+		).toEqual(new Set());
+	});
+
 	it('keeps the batch when one gossiped address is unusable', async () => {
 		await manager.recordConnectionAttempts([
 			failedAttempt('203.0.113.7'),
 			failedAttempt('not-an-ip'),
+			{ ...failedAttempt('203.0.113.9'), port: 4_294_967_295 },
 			authenticatedAttempt('203.0.113.8', MARKETNODE_KEYS[0])
 		]);
 

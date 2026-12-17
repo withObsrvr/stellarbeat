@@ -7,4 +7,5 @@ export interface CrawlResult {
 	closedLedgers: bigint[];
 	latestClosedLedger: Ledger;
 	connectionAttempts?: ConnectionAttempt[];
+	suppressedGossipAddressCount?: number;
 }
