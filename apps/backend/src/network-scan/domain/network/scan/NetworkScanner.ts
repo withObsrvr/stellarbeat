@@ -31,15 +31,19 @@ export class NetworkScanner {
 	): Promise<Result<NetworkScan, Error>> {
 		networkScan.processNodeScan(nodeScan);
 
+		const startedAt = performance.now();
 		const analysisResultOrError = await this.analyzeFBAS(
 			nodeScan,
 			organizationScan,
 			networkQuorumSetConfiguration
 		);
-
-		if (analysisResultOrError.isErr()) {
-			return err(analysisResultOrError.error);
-		}
+		this.logger.info('Network scan stage', {
+			scanId: nodeScan.time.toISOString(),
+			stage: 'fbas_analysis',
+			durationMs: Math.round(performance.now() - startedAt),
+			status: analysisResultOrError.isOk() ? 'ok' : 'error'
+		});
+		if (analysisResultOrError.isErr()) return err(analysisResultOrError.error);
 
 		networkScan.addMeasurement(
 			analysisResultOrError.value,
@@ -112,9 +116,12 @@ export class NetworkScanner {
 			}
 
 			// Fall back to Rust scanner on Python scanner failure
-			this.logger.warn('Python FBAS analysis failed, falling back to Rust scanner', {
-				error: pythonResult.error.message
-			});
+			this.logger.warn(
+				'Python FBAS analysis failed, falling back to Rust scanner',
+				{
+					error: pythonResult.error.message
+				}
+			);
 		}
 
 		// Use Rust scanner (default or fallback)

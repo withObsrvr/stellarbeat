@@ -136,7 +136,8 @@ describe('Crawler', () => {
 			peers: new Map(),
 			// Populated by the connection-attempt diagnostics; empty here because every
 			// collaborator is mocked.
-			connectionAttempts: []
+			connectionAttempts: [],
+			suppressedGossipAddressCount: 0
 		});
 		expectCorrectMaxTimer(maxCrawlTimeManager);
 		expectCorrectLogger(crawlLogger);
@@ -190,7 +191,8 @@ describe('Crawler', () => {
 					peers: new Map(),
 					// Populated by the connection-attempt diagnostics; empty here because every
 					// collaborator is mocked.
-					connectionAttempts: []
+					connectionAttempts: [],
+					suppressedGossipAddressCount: 0
 				});
 				expectCorrectMaxTimer(maxCrawlTimeManager);
 				expectCorrectLogger(crawlLogger);
@@ -245,7 +247,8 @@ describe('Crawler', () => {
 					peers: new Map(),
 					// Populated by the connection-attempt diagnostics; empty here because every
 					// collaborator is mocked.
-					connectionAttempts: []
+					connectionAttempts: [],
+					suppressedGossipAddressCount: 0
 				});
 				expectCorrectMaxTimer(maxCrawlTimeManager);
 				expectCorrectLogger(crawlLogger);
@@ -258,12 +261,8 @@ describe('Crawler', () => {
 	});
 
 	it('does not crawl a suppressed address received through peer gossip', (resolve) => {
-		const {
-			crawler,
-			crawl,
-			networkObserver,
-			networkObserverEventEmitter
-		} = setupSUT();
+		const { crawler, crawl, networkObserver, networkObserverEventEmitter } =
+			setupSUT();
 		crawl.suppressedNodeAddresses.add('suppressed:11625');
 		networkObserver.startObservation.mockResolvedValue(1);
 		networkObserver.stop.mockResolvedValue(mock<Observation>());
@@ -276,8 +275,9 @@ describe('Crawler', () => {
 			return Promise.resolve();
 		});
 
-		crawler.startCrawl(crawl).then(() => {
+		crawler.startCrawl(crawl).then((result) => {
 			expect(networkObserver.connectToNode).toHaveBeenCalledTimes(1);
+			expect(result.suppressedGossipAddressCount).toBe(1);
 			resolve();
 		});
 	});

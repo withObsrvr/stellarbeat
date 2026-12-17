@@ -105,12 +105,30 @@ export class ScanNetwork {
 		knownPeers: [string, number][],
 		dryRun: boolean
 	): Promise<Result<void, Error>> {
-		const scanResult = await this.scanNetwork(networkId, knownPeers);
-		if (scanResult.isErr()) {
-			return err(scanResult.error);
-		}
+		const time = new Date();
+		const startedAt = performance.now();
+		let result: ScanResult | undefined;
+		let status = 'error';
+		try {
+			const scanResult = await this.scanNetwork(time, networkId, knownPeers);
+			if (scanResult.isErr()) return err(scanResult.error);
 
-		return await this.persistScanResultAndNotify(scanResult.value, dryRun);
+			result = scanResult.value;
+			const persistence = await this.persistScanResultAndNotify(result, dryRun);
+			if (persistence.isOk()) status = 'ok';
+			return persistence;
+		} finally {
+			this.logger.info('Network scan finished', {
+				scanId: time.toISOString(),
+				networkId: networkId.value,
+				release: process.env.DEPLOYED_SHA,
+				durationMs: Math.round(performance.now() - startedAt),
+				status,
+				dryRun,
+				activeValidators: result?.nodeScan.getActiveValidatorsCount(),
+				latestLedger: result?.nodeScan.latestLedger.toString()
+			});
+		}
 	}
 
 	private async persistScanResultAndNotify(
@@ -119,15 +137,26 @@ export class ScanNetwork {
 	): Promise<Result<void, Error>> {
 		if (dryRun) return ok(undefined);
 		this.isPersisting = true;
-		const persistResult =
-			await this.persistScanResultAndNotifyInternal(scanResult);
-		this.isPersisting = false;
-		if (this.shutdownRequest) this.shutdownRequest.callback();
-
-		return persistResult;
+		const startedAt = performance.now();
+		let status = 'error';
+		try {
+			const result = await this.persistScanResultAndNotifyInternal(scanResult);
+			if (result.isOk()) status = 'ok';
+			return result;
+		} finally {
+			this.logger.info('Network scan stage', {
+				scanId: scanResult.nodeScan.time.toISOString(),
+				stage: 'persistence',
+				durationMs: Math.round(performance.now() - startedAt),
+				status
+			});
+			this.isPersisting = false;
+			if (this.shutdownRequest) this.shutdownRequest.callback();
+		}
 	}
 
 	private async scanNetwork(
+		time: Date,
 		networkId: NetworkId,
 		knownPeers: [string, number][]
 	): Promise<Result<ScanResult, Error>> {
@@ -138,7 +167,7 @@ export class ScanNetwork {
 		}
 
 		return await this.scanner.scan(
-			new Date(), //todo: inject?
+			time,
 			scanDataOrError.value.network,
 			scanDataOrError.value.latestScanResult,
 			scanDataOrError.value.nodeMeasurementAverages,

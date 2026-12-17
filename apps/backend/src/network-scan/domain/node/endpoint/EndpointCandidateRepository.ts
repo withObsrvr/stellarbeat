@@ -1,3 +1,4 @@
+import { ConnectionAttempt } from 'crawler';
 import EndpointProbeObservation from './EndpointProbeObservation';
 import ValidatorEndpointCandidate from './ValidatorEndpointCandidate';
 
@@ -7,19 +8,23 @@ export interface EndpointCandidateRepository {
 	findForNetwork(networkId: string): Promise<ValidatorEndpointCandidate[]>;
 	findEligibleForNetwork(
 		networkId: string,
-		at: Date
+		at: Date,
+		addressLimit: number
 	): Promise<ValidatorEndpointCandidate[]>;
 	saveCandidate(
 		candidate: ValidatorEndpointCandidate
 	): Promise<ValidatorEndpointCandidate>;
-	saveObservation(
-		observation: EndpointProbeObservation
-	): Promise<EndpointProbeObservation>;
-	//Bulk variants. A crawl produces one observation per connection attempt --
-	//well over a thousand per scan -- and saving those one at a time dominated
-	//the scan's runtime, so the write path for a whole crawl goes through these.
-	saveCandidates(
-		candidates: ValidatorEndpointCandidate[]
+	findForConnectionAttempts(
+		networkId: string,
+		attempts: ConnectionAttempt[]
 	): Promise<ValidatorEndpointCandidate[]>;
-	saveObservations(observations: EndpointProbeObservation[]): Promise<void>;
+	findRecentlyFailedGossipAddresses(
+		networkId: string,
+		cutoff: Date
+	): Promise<Set<string>>;
+	saveAttemptBatch(
+		discovered: ValidatorEndpointCandidate[],
+		updated: ValidatorEndpointCandidate[],
+		observations: EndpointProbeObservation[]
+	): Promise<void>;
 }

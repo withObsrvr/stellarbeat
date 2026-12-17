@@ -17,6 +17,7 @@ export class Crawl {
 	maxCrawlTimeHit = false;
 	crawlQueueTaskDoneCallbacks = new Map<string, AsyncResultCallback<void>>();
 	crawledNodeAddresses = new Set<PeerKey>();
+	skippedSuppressedAddresses = new Set<PeerKey>();
 
 	failedConnections: string[] = [];
 	connectionAttempts: ConnectionAttempt[] = [];
