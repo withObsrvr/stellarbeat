@@ -35,39 +35,46 @@ export class NodeScannerCrawlStep {
 			previousLatestLedgerCloseTime:
 				previousLatestLedgerCloseTime?.toISOString()
 		});
+		const scanId = nodeScan.time.toISOString();
 		let scanCandidates = bootstrapNodeAddresses;
 		let suppressedNodeAddresses = new Set<string>();
-		const candidatePreparationStartedAt = Date.now();
+		const candidatePreparationStartedAt = performance.now();
 		if (this.endpointCandidateManager) {
 			try {
-				[scanCandidates, suppressedNodeAddresses] = await Promise.all([
-					this.endpointCandidateManager.prepareScanCandidates(
-						bootstrapNodeAddresses
-					),
-					this.endpointCandidateManager.getRecentlyFailedGossipAddresses()
-				]);
-				//Known nodes and explicit scan candidates remain eligible. The cooldown
-				//only prevents rediscovery of dead, gossip-only addresses.
-				for (const node of nodeScan.nodes)
-					suppressedNodeAddresses.delete(`${node.ip}:${node.port}`);
-				for (const candidate of scanCandidates)
-					suppressedNodeAddresses.delete(`${candidate.ip}:${candidate.port}`);
+				suppressedNodeAddresses =
+					await this.endpointCandidateManager.getRecentlyFailedGossipAddresses();
+			} catch (error) {
+				this.logger.error('Failed loading gossip cooldown', {
+					scanId,
+					error: mapUnknownToError(error).message
+				});
+			}
+			try {
+				scanCandidates =
+					await this.endpointCandidateManager.prepareScanCandidates(
+						bootstrapNodeAddresses,
+						suppressedNodeAddresses
+					);
 			} catch (error) {
 				this.logger.error(
 					'Failed preparing endpoint candidates; using configured bootstrap peers',
-					{
-						error: mapUnknownToError(error).message
-					}
+					{ scanId, error: mapUnknownToError(error).message }
 				);
 			}
+			for (const node of nodeScan.nodes)
+				suppressedNodeAddresses.delete(`${node.ip}:${node.port}`);
+			for (const candidate of scanCandidates)
+				suppressedNodeAddresses.delete(`${candidate.ip}:${candidate.port}`);
 		}
-		this.logger.info('Prepared endpoint candidates', {
-			durationMs: Date.now() - candidatePreparationStartedAt,
+		this.logger.info('Network scan stage', {
+			scanId,
+			stage: 'endpoint_preparation',
+			durationMs: Math.round(performance.now() - candidatePreparationStartedAt),
 			candidateCount: scanCandidates.length,
-			suppressedGossipAddressCount: suppressedNodeAddresses.size
+			cooldownAddressCount: suppressedNodeAddresses.size
 		});
 
-		const crawlStartedAt = Date.now();
+		const crawlStartedAt = performance.now();
 		const crawlResult = await this.crawlerService.crawl(
 			networkQuorumSetConfiguration,
 			nodeScan.nodes,
@@ -76,28 +83,53 @@ export class NodeScannerCrawlStep {
 			previousLatestLedgerCloseTime,
 			suppressedNodeAddresses
 		);
-		if (crawlResult.isErr()) {
-			return err(crawlResult.error);
-		}
-		this.logger.info('Overlay crawl returned', {
-			durationMs: Date.now() - crawlStartedAt,
-			connectionAttemptCount:
-				crawlResult.value.connectionAttempts?.length ?? 0
+		const crawl = crawlResult.isOk() ? crawlResult.value : undefined;
+		const peerNodes = [...(crawl?.peerNodes.values() ?? [])];
+		const attempts = crawl?.connectionAttempts ?? [];
+		this.logger.info('Network scan stage', {
+			scanId,
+			stage: 'overlay_crawl',
+			durationMs: Math.round(performance.now() - crawlStartedAt),
+			status: crawlResult.isOk() ? 'ok' : 'error',
+			connectionAttempts: crawl ? attempts.length : undefined,
+			successfulConnections: crawl
+				? attempts.filter((attempt) => attempt.outcome === 'authenticated')
+						.length
+				: undefined,
+			connectedPeers: crawl
+				? peerNodes.filter((peer) => peer.successfullyConnected).length
+				: undefined,
+			validatingPeers: crawl
+				? peerNodes.filter((peer) => peer.isValidating).length
+				: undefined,
+			quorumSets: crawl
+				? peerNodes.filter((peer) => peer.quorumSet).length
+				: undefined,
+			suppressedGossipAddresses: crawl?.suppressedGossipAddressCount
 		});
+		if (crawlResult.isErr()) return err(crawlResult.error);
 
 		if (this.endpointCandidateManager) {
-			const diagnosticsStartedAt = Date.now();
+			const diagnosticsStartedAt = performance.now();
+			let observations: number | undefined;
 			try {
-				await this.endpointCandidateManager.recordConnectionAttempts(
-					crawlResult.value.connectionAttempts ?? []
-				);
+				observations =
+					await this.endpointCandidateManager.recordConnectionAttempts(
+						attempts,
+						scanId
+					);
 			} catch (error) {
 				this.logger.error('Failed persisting endpoint connection diagnostics', {
+					scanId,
 					error: mapUnknownToError(error).message
 				});
 			}
-			this.logger.info('Persisted endpoint connection diagnostics', {
-				durationMs: Date.now() - diagnosticsStartedAt
+			this.logger.info('Network scan stage', {
+				scanId,
+				stage: 'endpoint_diagnostics',
+				durationMs: Math.round(performance.now() - diagnosticsStartedAt),
+				status: observations === undefined ? 'error' : 'ok',
+				observations
 			});
 		}
 
@@ -111,7 +143,7 @@ export class NodeScannerCrawlStep {
 		}
 
 		const invalidPeerNodes = nodeScan.processCrawl(
-			Array.from(crawlResult.value.peerNodes.values()),
+			peerNodes,
 			archivedNodesOrError.value,
 			crawlResult.value.processedLedgers,
 			crawlResult.value.latestClosedLedger.sequence,
@@ -168,8 +200,9 @@ export class NodeScannerCrawlStep {
 		crawlResult: CrawlResult,
 		nodes: Node[]
 	) {
+		const knownKeys = new Set(nodes.map((node) => node.publicKey.value));
 		return Array.from(crawlResult.peerNodes.keys()).filter(
-			(publicKey) => !nodes.find((node) => node.publicKey.value === publicKey)
+			(publicKey) => !knownKeys.has(publicKey)
 		);
 	}
 }

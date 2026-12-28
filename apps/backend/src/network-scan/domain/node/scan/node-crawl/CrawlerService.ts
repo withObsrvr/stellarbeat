@@ -21,6 +21,7 @@ export interface CrawlResult {
 	processedLedgers: number[];
 	peerNodes: Map<string, PeerNode>;
 	connectionAttempts?: ConnectionAttempt[];
+	suppressedGossipAddressCount?: number;
 }
 
 @injectable()
@@ -67,7 +68,9 @@ export class CrawlerService {
 				Number(sequence)
 			),
 			peerNodes: crawlResultOrError.value.peers,
-			connectionAttempts: crawlResultOrError.value.connectionAttempts ?? []
+			connectionAttempts: crawlResultOrError.value.connectionAttempts ?? [],
+			suppressedGossipAddressCount:
+				crawlResultOrError.value.suppressedGossipAddressCount
 		});
 	}
 

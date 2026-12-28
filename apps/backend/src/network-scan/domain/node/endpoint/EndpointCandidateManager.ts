@@ -102,7 +102,8 @@ export class EndpointCandidateManager {
 	}
 
 	async prepareScanCandidates(
-		configuredPeers: NodeAddress[]
+		configuredPeers: NodeAddress[],
+		suppressedAddresses: ReadonlySet<string> = new Set()
 	): Promise<NodeAddress[]> {
 		const unique = new Map<string, NodeAddress>();
 		for (const peer of configuredPeers) {
@@ -119,7 +120,10 @@ export class EndpointCandidateManager {
 		const eligible = (
 			await this.repository.findEligibleForNetwork(
 				this.config.networkConfig.networkId,
-				new Date()
+				new Date(),
+				unique.size +
+					suppressedAddresses.size +
+					EndpointCandidateManager.MAX_ADDITIONAL_SCAN_ADDRESSES
 			)
 		).filter(
 			(candidate) =>
@@ -167,6 +171,8 @@ export class EndpointCandidateManager {
 		for (const candidate of [...eligible, ...resolved]) {
 			if (unique.size >= maximumAddressCount) break;
 			if (!candidate.ip || !candidate.isEligible()) continue;
+			if (suppressedAddresses.has(`${candidate.ip}:${candidate.port}`))
+				continue;
 			const address = NodeAddress.create(candidate.ip, candidate.port);
 			if (address.isOk())
 				unique.set(`${candidate.ip}:${candidate.port}`, address.value);
@@ -177,39 +183,13 @@ export class EndpointCandidateManager {
 	async getRecentlyFailedGossipAddresses(
 		at = new Date()
 	): Promise<Set<string>> {
-		const candidates = await this.repository.findForNetwork(
-			this.config.networkConfig.networkId
+		const cutoff = new Date(
+			at.getTime() - EndpointCandidateManager.GOSSIP_FAILURE_COOLDOWN_MS
 		);
-		const byAddress = new Map<string, ValidatorEndpointCandidate[]>();
-		for (const candidate of candidates) {
-			if (!candidate.ip) continue;
-			const address = `${candidate.ip}:${candidate.port}`;
-			const matches = byAddress.get(address) ?? [];
-			matches.push(candidate);
-			byAddress.set(address, matches);
-		}
-
-		const cutoff =
-			at.getTime() - EndpointCandidateManager.GOSSIP_FAILURE_COOLDOWN_MS;
-		const suppressed = new Set<string>();
-		for (const [address, matches] of byAddress) {
-			const hasTrustedEvidence = matches.some(
-				(candidate) =>
-					candidate.state === 'authenticated' ||
-					candidate.source !== 'peer_gossip'
-			);
-			if (hasTrustedEvidence) continue;
-			if (
-				matches.some(
-					(candidate) =>
-						candidate.state === 'failed' &&
-						candidate.lastAttemptedAt !== null &&
-						candidate.lastAttemptedAt.getTime() >= cutoff
-				)
-			)
-				suppressed.add(address);
-		}
-		return suppressed;
+		return await this.repository.findRecentlyFailedGossipAddresses(
+			this.config.networkConfig.networkId,
+			cutoff
+		);
 	}
 
 	private dnsResolutionExpired(
@@ -273,10 +253,10 @@ export class EndpointCandidateManager {
 		declarations: Set<NodeTomlInfo>,
 		metadata: { submitter?: string; reason?: string } = {}
 	): Promise<ValidatorEndpointCandidate[]> {
-		const candidates: ValidatorEndpointCandidate[] = [];
+		const propsByKey = new Map<string, ValidatorEndpointCandidateProps>();
 		for (const declaration of declarations) {
 			const endpoint = parseTomlHost(declaration.host);
-			const candidate = await this.upsert({
+			const props: ValidatorEndpointCandidateProps = {
 				networkId: this.config.networkConfig.networkId,
 				expectedPublicKey: declaration.publicKey,
 				hostname: endpoint?.hostname ?? null,
@@ -286,116 +266,155 @@ export class EndpointCandidateManager {
 				sourceReference: declaration.homeDomain,
 				submitter: metadata.submitter,
 				reason: metadata.reason
-			});
-			candidates.push(candidate);
-			candidates.push(...(await this.resolveCandidate(candidate)));
+			};
+			propsByKey.set(ValidatorEndpointCandidate.buildDedupeKey(props), props);
 		}
-		return candidates;
+		const candidates = await this.mapWithConcurrency(
+			[...propsByKey.values()],
+			EndpointCandidateManager.NETWORK_CONCURRENCY,
+			async (props) => {
+				const candidate = await this.upsert(props);
+				return [candidate, ...(await this.resolveCandidate(candidate))];
+			}
+		);
+		return candidates.flat();
 	}
 
 	/**
-	 * Fold a crawl's connection attempts into the candidate set.
-	 *
-	 * A pubnet crawl reports ~1400 attempts. Writing each one as it was
-	 * processed meant two separately-transacted statements per attempt, and the
-	 * resulting ~2900 serial round trips took roughly fifteen minutes -- longer
-	 * than the rest of the scan put together, and long enough that the scanner
-	 * never got an idle gap between runs. So the loop below only reads and
-	 * mutates in memory; every write happens afterwards, in bulk.
+	 * Record the wire result once. An address can have many historical public
+	 * keys, and a failed connection carries no evidence about those identities.
 	 */
 	async recordConnectionAttempts(
 		attempts: ConnectionAttempt[],
-		scanId: string | null = null
-	): Promise<void> {
-		const candidates = await this.repository.findForNetwork(
-			this.config.networkConfig.networkId
+		scanId: string | null = null,
+		probeTargets?: ValidatorEndpointCandidate[]
+	): Promise<number> {
+		const usableAttempts = attempts.filter((attempt) =>
+			validator.isPort(String(attempt.port))
 		);
-		const candidatesByAddress = new Map<string, ValidatorEndpointCandidate[]>();
+		if (usableAttempts.length === 0) return 0;
+		const candidates =
+			probeTargets ??
+			(await this.repository.findForConnectionAttempts(
+				this.config.networkConfig.networkId,
+				usableAttempts
+			));
+		const byAddress = new Map<string, ValidatorEndpointCandidate[]>();
 		for (const candidate of candidates) {
-			if (!candidate.ip) continue;
 			const address = `${candidate.ip}:${candidate.port}`;
-			const addressCandidates = candidatesByAddress.get(address) ?? [];
-			addressCandidates.push(candidate);
-			candidatesByAddress.set(address, addressCandidates);
+			const matches = byAddress.get(address) ?? [];
+			matches.push(candidate);
+			byAddress.set(address, matches);
 		}
 
-		const discovered: ValidatorEndpointCandidate[] = [];
-		const touched = new Set<ValidatorEndpointCandidate>();
-		//Observations reference candidate.id, which the database assigns, so the
-		//pairs are held until the newly discovered candidates have been inserted.
-		const recorded: {
-			candidate: ValidatorEndpointCandidate;
-			attempt: ConnectionAttempt;
-			outcome: ConnectionAttemptOutcome;
-		}[] = [];
-
-		for (const attempt of attempts) {
+		const discovered = new Map<string, ValidatorEndpointCandidate>();
+		const updated = new Map<string, ValidatorEndpointCandidate>();
+		const observations: EndpointProbeObservation[] = [];
+		for (const attempt of usableAttempts.sort(
+			(a, b) => a.completedAt.getTime() - b.completedAt.getTime()
+		)) {
 			const address = `${attempt.ip}:${attempt.port}`;
-			let matches = candidatesByAddress.get(address) ?? [];
-			if (matches.length === 0) {
-				const candidate = this.createDiscoveredCandidate(attempt);
-				//A gossiped address can be unroutable or otherwise invalid. That is
-				//one peer's problem, not the batch's, so skip it and keep going.
-				if (candidate === null) continue;
-				discovered.push(candidate);
-				matches = [candidate];
-				candidatesByAddress.set(address, matches);
+			const authenticatedKey =
+				attempt.outcome === 'authenticated'
+					? attempt.remotePublicKey
+					: undefined;
+			const matches = (byAddress.get(address) ?? []).filter((candidate) =>
+				candidate.isEligible(attempt.completedAt)
+			);
+			const identityMatch = authenticatedKey
+				? matches.find(
+						(candidate) => candidate.expectedPublicKey === authenticatedKey
+					)
+				: undefined;
+			let candidate =
+				identityMatch ??
+				(authenticatedKey
+					? matches.find((match) => match.expectedPublicKey === null)
+					: undefined) ??
+				(probeTargets ? matches[0] : undefined) ??
+				matches.find(
+					(candidate) =>
+						candidate.source !== 'persisted_node' &&
+						candidate.source !== 'peer_gossip'
+				) ??
+				matches.find(
+					(candidate) =>
+						candidate.source === 'peer_gossip' &&
+						candidate.expectedPublicKey === null
+				);
+			if (!candidate) {
+				const props: ValidatorEndpointCandidateProps = {
+					networkId: this.config.networkConfig.networkId,
+					expectedPublicKey: authenticatedKey,
+					ip: attempt.ip,
+					port: attempt.port,
+					source: 'peer_gossip'
+				};
+				try {
+					this.validateCandidate(props);
+				} catch {
+					continue;
+				}
+				candidate = ValidatorEndpointCandidate.create(
+					props,
+					attempt.completedAt
+				);
+				discovered.set(candidate.id, candidate);
+				byAddress.set(address, [...matches, candidate]);
 			}
 
-			for (const candidate of matches) {
+			// The remote key can authenticate a candidate or contradict an
+			// explicit declaration. Historical address reuse alone proves neither.
+			const targets = new Set([
+				candidate,
+				...matches.filter(
+					(match) =>
+						authenticatedKey &&
+						(probeTargets !== undefined ||
+							(match.source !== 'persisted_node' &&
+								match.source !== 'peer_gossip'))
+				)
+			]);
+			let outcome = attempt.outcome;
+			for (const target of targets) {
 				const wrongKey =
-					attempt.outcome === 'authenticated' &&
-					candidate.expectedPublicKey !== null &&
-					attempt.remotePublicKey !== candidate.expectedPublicKey;
-				const outcome: ConnectionAttemptOutcome = wrongKey
-					? 'unexpected_public_key'
-					: attempt.outcome;
-
-				if (wrongKey) candidate.quarantine(attempt.completedAt);
-				else if (attempt.outcome === 'authenticated' && attempt.remotePublicKey)
-					candidate.authenticated(attempt.remotePublicKey, attempt.completedAt);
-				else candidate.failed(attempt.completedAt);
-
-				touched.add(candidate);
-				recorded.push({ candidate, attempt, outcome });
+					authenticatedKey &&
+					target.expectedPublicKey !== null &&
+					target.expectedPublicKey !== authenticatedKey;
+				if (wrongKey && target === candidate) outcome = 'unexpected_public_key';
+				if (
+					target.lastAttemptedAt &&
+					target.lastAttemptedAt > attempt.completedAt
+				)
+					continue;
+				if (wrongKey) {
+					target.quarantine(attempt.completedAt);
+				} else if (authenticatedKey) {
+					const addressOnly =
+						target.source === 'peer_gossip' &&
+						target.expectedPublicKey === null;
+					target.authenticated(authenticatedKey, attempt.completedAt);
+					// An address-level probe records the authenticated key in its observation.
+					if (addressOnly) target.expectedPublicKey = null;
+				} else {
+					target.failed(attempt.completedAt);
+				}
+				if (!discovered.has(target.id)) updated.set(target.id, target);
 			}
-		}
-
-		//Insert first: the observations below need the generated ids.
-		if (discovered.length > 0) {
-			await this.repository.saveCandidates(discovered);
-			candidates.push(...discovered);
-			discovered.forEach((candidate) => touched.delete(candidate));
-		}
-		await this.repository.saveCandidates(Array.from(touched));
-		await this.repository.saveObservations(
-			recorded.map(({ candidate, attempt, outcome }) =>
+			observations.push(
 				EndpointProbeObservation.fromConnectionAttempt(candidate.id, attempt, {
 					scanId,
 					outcome
 				})
-			)
-		);
-	}
-
-	//The in-memory half of upsert() for a gossiped address: no dedupe lookup,
-	//because the caller already holds every candidate on the network.
-	private createDiscoveredCandidate(
-		attempt: ConnectionAttempt
-	): ValidatorEndpointCandidate | null {
-		const props: ValidatorEndpointCandidateProps = {
-			networkId: this.config.networkConfig.networkId,
-			expectedPublicKey: attempt.remotePublicKey,
-			ip: attempt.ip,
-			port: attempt.port,
-			source: 'peer_gossip'
-		};
-		try {
-			this.validateCandidate(props);
-		} catch {
-			return null;
+			);
 		}
-		return ValidatorEndpointCandidate.create(props);
+
+		await this.repository.saveAttemptBatch(
+			[...discovered.values()],
+			[...updated.values()],
+			observations
+		);
+		return observations.length;
 	}
 
 	async probeCandidate(id: string): Promise<ConnectionAttempt[]> {
@@ -407,15 +426,16 @@ export class EndpointCandidateManager {
 			throw new Error('Endpoint candidate not found');
 		if (!candidate.isEligible())
 			throw new Error('Endpoint candidate is disabled or expired');
-		const targets = await this.resolveCandidate(candidate);
+		const resolved = await this.resolveCandidate(candidate);
+		const targets = resolved.length > 0 ? resolved : [candidate];
 		const attempts: ConnectionAttempt[] = [];
-		for (const target of targets.length > 0 ? targets : [candidate]) {
+		for (const target of targets) {
 			if (!target.ip) continue;
 			attempts.push(
 				await this.endpointProbeService.probe(target.ip, target.port)
 			);
 		}
-		await this.recordConnectionAttempts(attempts);
+		await this.recordConnectionAttempts(attempts, null, targets);
 		return attempts;
 	}
 
@@ -423,7 +443,7 @@ export class EndpointCandidateManager {
 		candidates: ValidatorEndpointCandidate[],
 		budget = this.config.endpointDeltaProbeBudget
 	): Promise<ConnectionAttempt[]> {
-		const targets = new Map<string, ValidatorEndpointCandidate>();
+		const targets = new Map<string, ValidatorEndpointCandidate[]>();
 		for (const candidate of candidates) {
 			if (
 				!candidate.ip ||
@@ -432,30 +452,35 @@ export class EndpointCandidateManager {
 				candidate.state === 'quarantined'
 			)
 				continue;
-			targets.set(`${candidate.ip}:${candidate.port}`, candidate);
+			const address = `${candidate.ip}:${candidate.port}`;
+			const matches = targets.get(address) ?? [];
+			matches.push(candidate);
+			targets.set(address, matches);
 		}
 
-		const acceptedAttempts: ConnectionAttempt[] = [];
-		const allAttempts: ConnectionAttempt[] = [];
 		const attempts = await this.mapWithConcurrency(
 			Array.from(targets.values()).slice(0, budget),
 			EndpointCandidateManager.NETWORK_CONCURRENCY,
-			(candidate) =>
+			([candidate]) =>
 				this.endpointProbeService.probe(candidate.ip as string, candidate.port)
 		);
-		for (const attempt of attempts) {
-			allAttempts.push(attempt);
-			const candidate = targets.get(`${attempt.ip}:${attempt.port}`);
-			if (
+		const acceptedAttempts = attempts.filter(
+			(attempt) =>
 				attempt.outcome === 'authenticated' &&
 				attempt.remotePublicKey &&
-				candidate &&
-				(candidate.expectedPublicKey === null ||
-					candidate.expectedPublicKey === attempt.remotePublicKey)
-			)
-				acceptedAttempts.push(attempt);
-		}
-		await this.recordConnectionAttempts(allAttempts);
+				targets
+					.get(`${attempt.ip}:${attempt.port}`)
+					?.some(
+						(candidate) =>
+							candidate.expectedPublicKey === null ||
+							candidate.expectedPublicKey === attempt.remotePublicKey
+					)
+		);
+		await this.recordConnectionAttempts(
+			attempts,
+			null,
+			[...targets.values()].flat()
+		);
 		return acceptedAttempts;
 	}
 

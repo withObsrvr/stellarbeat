@@ -40,7 +40,7 @@ it('should perform a network scan', async function () {
 	if (stellarCoreVersionOrError.isErr())
 		throw new Error('StellarCoreVersion.create failed');
 
-	const nodeScan = mock<NodeScan>();
+	const nodeScan = mock<NodeScan>({ time: new Date() });
 	const quorumSetConfig = new NetworkQuorumSetConfiguration(1, [
 		createDummyPublicKey()
 	]);

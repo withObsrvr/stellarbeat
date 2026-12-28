@@ -114,13 +114,14 @@ export class Crawler {
 		this.crawl.state = CrawlProcessState.CRAWLING;
 		this.setupCrawlCompletionHandlers(resolve, reject);
 
-		if (nodesToCrawl.length === 0) {
+		nodesToCrawl.forEach((address) => this.crawlPeerNode(address));
+		if (this.crawl.crawledNodeAddresses.size === 0) {
 			this.logger.warn('No nodes to crawl');
 			this.networkObserver.stop().then(() => {
 				this.finish(resolve, reject);
 				this.crawl.state = CrawlProcessState.STOPPING;
 			});
-		} else nodesToCrawl.forEach((address) => this.crawlPeerNode(address));
+		}
 	}
 
 	private async startTopTierSync() {
@@ -181,13 +182,18 @@ export class Crawler {
 			closedLedgers:
 				this.crawl.observation.slots.getConfirmedClosedSlotIndexes(),
 			latestClosedLedger: this.crawl.observation.latestConfirmedClosedLedger,
-			connectionAttempts: this.crawl.connectionAttempts
+			connectionAttempts: this.crawl.connectionAttempts,
+			suppressedGossipAddressCount: this.crawl.skippedSuppressedAddresses.size
 		};
 	}
 
 	private crawlPeerNode(nodeAddress: NodeAddress): void {
 		const peerKey = nodeAddressToPeerKey(nodeAddress);
 
+		if (this.crawl.suppressedNodeAddresses.has(peerKey)) {
+			this.crawl.skippedSuppressedAddresses.add(peerKey);
+			return;
+		}
 		if (!this.canNodeBeCrawled(peerKey)) return;
 
 		this.logNodeAddition(peerKey);
@@ -209,8 +215,7 @@ export class Crawler {
 	private canNodeBeCrawled(peerKey: string): boolean {
 		return (
 			!this.crawl.crawledNodeAddresses.has(peerKey) &&
-			!this.crawl.observation.topTierAddressesSet.has(peerKey) &&
-			!this.crawl.suppressedNodeAddresses.has(peerKey)
+			!this.crawl.observation.topTierAddressesSet.has(peerKey)
 		);
 	}
 
