@@ -139,6 +139,8 @@ export class ScanMapper {
 				return ScanErrorCategory.BUCKET_HASH;
 			case 'MISSING_FILE':
 				return ScanErrorCategory.MISSING_FILE;
+			case 'SCANNER_ERROR':
+				return ScanErrorCategory.SCANNER_ERROR;
 			case 'CONNECTION':
 				return ScanErrorCategory.CONNECTION;
 			default:

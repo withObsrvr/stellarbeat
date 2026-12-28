@@ -137,6 +137,10 @@
         </ul>
       </div>
 
+      <div v-if="historyArchiveScan?.incomplete" role="status" class="rounded-lg px-4 py-3 text-sm bg-gray-50">
+        <strong>History scan incomplete</strong>
+        Radar could not complete verification. Earlier findings are shown below when available.
+      </div>
       <!-- History archive errors (detailed, with error list) -->
       <div
         v-if="hasArchiveDefect"
@@ -144,23 +148,15 @@
       >
         <div class="font-semibold mb-1">History archive issue</div>
         <p v-if="archiveErrors.length > 0" class="mb-2">
-          Archive verification errors detected. Start repair at ledger
-          {{ historyArchiveScan?.latestVerifiedLedger }} with
+          Review the reported findings before planning repairs with
           <a
             href="https://github.com/stellar/go/tree/master/tools/stellar-archivist"
             target="_blank"
             class="underline"
-          >Stellar Archivist</a>
-          and purge your cache afterwards.
+          >Stellar Archivist</a>.
         </p>
         <p v-else class="mb-2">
-          Verification error in history archive detected. Repair with
-          <a
-            href="https://github.com/stellar/go/tree/master/tools/stellar-archivist"
-            target="_blank"
-            class="underline"
-          >Stellar Archivist</a>
-          and purge your cache afterwards.
+          The network reports a history issue. Awaiting scan details.
         </p>
         <history-archive-error-list
           v-if="historyArchiveScan"
@@ -273,7 +269,7 @@ const warningReasons = computed(() =>
 // Separate archive warnings from other warnings to avoid duplication
 const nonArchiveWarnings = computed(() =>
   warningReasons.value.filter(
-    (r) => r !== 'History archive issue detected' && r !== 'History archive behind',
+    (r) => r !== 'History archive issue detected',
   ),
 );
 
@@ -295,20 +291,15 @@ const scannerErrors = computed(
 // one, suppress the archive banner if every error was the scanner's fault.
 const hasArchiveDefect = computed(() => {
   if (!props.historyArchiveScan) return hasHistoryArchiveError.value;
-  return hasHistoryArchiveError.value && archiveErrors.value.length > 0;
+  return archiveErrors.value.length > 0;
 });
 
-const hasWarnings = computed(() =>
-  isFailing.value || warningReasons.value.length > 0 || hasHistoryArchiveError.value,
+const warningCount = computed(() =>
+  Number(isFailing.value) + nonArchiveWarnings.value.length +
+  Number(hasArchiveDefect.value) + Number(scannerErrors.value.length > 0) +
+  Number(!!props.historyArchiveScan?.incomplete),
 );
-
-const warningCount = computed(() => {
-  let count = 0;
-  if (isFailing.value) count++;
-  count += warningReasons.value.length;
-  // Don't double-count: archive warnings are already in warningReasons
-  return count;
-});
+const hasWarnings = computed(() => warningCount.value > 0);
 
 // Stats
 const validating24H = computed(() =>

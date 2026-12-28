@@ -22,7 +22,8 @@ export class HistoryArchiveScan {
         public readonly latestVerifiedLedger: number,
         public readonly hasError: boolean,
         public readonly errors: HistoryArchiveScanError[],
-        public readonly isSlow: boolean
+        public readonly isSlow: boolean,
+        public readonly incomplete = false
     ) {
     }
 
@@ -56,7 +57,8 @@ export class HistoryArchiveScan {
                 firstLedger: e.firstLedger ?? null,
                 lastLedger: e.lastLedger ?? null
             })),
-            historyArchiveScanV1DTO.isSlow
+            historyArchiveScanV1DTO.isSlow,
+            historyArchiveScanV1DTO.incomplete ?? false
         );
     }
 }

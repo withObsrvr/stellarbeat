@@ -3,9 +3,9 @@ import { ScanRepository } from '../../../history-scan-coordinator/domain/scan/Sc
 import { err, ok, Result } from 'neverthrow';
 import { mapUnknownToError } from '../../../core/utilities/mapUnknownToError';
 import { inject, injectable } from 'inversify';
-import { HistoryArchiveScan, HistoryArchiveScanError } from 'shared';
+import { HistoryArchiveScan } from 'shared';
 import { TYPES } from '../../../history-scan-coordinator/infrastructure/di/di-types';
-import { ScanErrorType } from '../../../history-scan-coordinator/domain/scan/ScanError';
+import { projectHistoryScan } from '../../../history-scan-coordinator/domain/scan/projectHistoryScan';
 import { ScheduleScanJobs } from '../../../history-scan-coordinator/use-cases/schedule-scan-jobs/ScheduleScanJobs';
 
 //Connects with the HistoryScanCoordinator module
@@ -32,31 +32,7 @@ export class HistoryScanCoordinatorScanService
 		try {
 			const scans = await this.historyArchiveScanRepository.findLatest();
 			const finishedScans = scans.filter((scan) => scan.endDate !== undefined);
-			return ok(
-				finishedScans.map((scan) => {
-					// Filter to only verification errors for display
-					const verificationErrors: HistoryArchiveScanError[] = scan.errors
-						.filter((error) => error.type === ScanErrorType.TYPE_VERIFICATION)
-						.map((error) => ({
-							url: error.url,
-							message: error.message,
-							count: error.count,
-							category: error.category,
-							firstLedger: error.firstLedger,
-							lastLedger: error.lastLedger
-						}));
-
-					return new HistoryArchiveScan(
-						scan.baseUrl.value,
-						scan.startDate as Date,
-						scan.endDate as Date,
-						scan.latestVerifiedLedger,
-						verificationErrors.length > 0,
-						verificationErrors,
-						scan.isSlowArchive === true ? scan.isSlowArchive : false
-					);
-				})
-			);
+			return ok(finishedScans.map(projectHistoryScan));
 		} catch (e) {
 			return err(mapUnknownToError(e));
 		}
