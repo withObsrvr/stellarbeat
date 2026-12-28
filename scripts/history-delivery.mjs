@@ -1,10 +1,12 @@
 // After pnpm build:ts, use a disposable PostgreSQL database on localhost.
 // Exercises the worker, authenticated route, TypeORM, both projections and real Vue header.
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
 import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
+import process from 'node:process';
 
 const load = (app) =>
 	createRequire(new URL('../apps/' + app + '/package.json', import.meta.url));
