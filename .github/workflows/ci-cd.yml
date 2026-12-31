@@ -485,7 +485,7 @@ jobs:
           backend_instance_count   = 1
           scanner_instance_count   = 1
           history_scanner_instance_count = 0
-          history_scanner_worker_count = ${{ vars.HISTORY_SCANNER_WORKER_COUNT || 3 }}
+          history_scanner_worker_count = ${{ vars.HISTORY_SCANNER_WORKER_COUNT || 1 }}
           users_instance_count     = 1
 
           # Service configuration

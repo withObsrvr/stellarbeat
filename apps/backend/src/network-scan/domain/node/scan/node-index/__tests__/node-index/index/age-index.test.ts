@@ -1,12 +1,13 @@
 import { AgeIndex } from '../../../index/age-index';
 
-test('get', () => {
-	expect(AgeIndex.get(new Date())).toEqual(0);
-	let newDate = new Date();
-	newDate.setMonth(newDate.getMonth() - 3);
-	expect(AgeIndex.get(newDate)).toEqual(2 / 6);
+afterEach(() => {
+	jest.useRealTimers();
+});
 
-	newDate = new Date();
-	newDate.setMonth(newDate.getMonth() - 8);
-	expect(AgeIndex.get(newDate)).toEqual(1);
+test('scores node age at month end', () => {
+	jest.useFakeTimers().setSystemTime(new Date('2026-12-31T12:00:00'));
+
+	expect(AgeIndex.get(new Date())).toEqual(0);
+	expect(AgeIndex.get(new Date('2026-09-30T12:00:00'))).toEqual(2 / 6);
+	expect(AgeIndex.get(new Date('2026-04-30T12:00:00'))).toEqual(1);
 });
