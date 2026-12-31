@@ -17,6 +17,7 @@ export interface HistoryArchiveScanV1 {
     readonly hasError: boolean;
     readonly errors: HistoryArchiveScanErrorV1[];
     readonly isSlow: boolean;
+    readonly incomplete?: boolean;
 }
 
 export const HistoryArchiveScanV1Schema: JSONSchemaType<HistoryArchiveScanV1> = {
@@ -55,6 +56,7 @@ export const HistoryArchiveScanV1Schema: JSONSchemaType<HistoryArchiveScanV1> = 
                 "required": ["url", "message", "count", "category"]
             }
         },
+        "incomplete": { "type": "boolean", "nullable": true },
         "isSlow": {
             "type": "boolean"
         }

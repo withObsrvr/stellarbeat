@@ -26,6 +26,21 @@ describe('ScanMapper', () => {
 	});
 
 	describe('toDomain', () => {
+		it('preserves scanner faults without reclassifying them as archive defects', () => {
+			const mapped = mapper.toDomain({
+				...validScanDTO,
+				errors: [{
+					type: 'TYPE_VERIFICATION', category: 'SCANNER_ERROR', count: 1,
+					message: 'unsupported entry', url: validScanDTO.baseUrl,
+					firstLedger: 63, lastLedger: 63
+				}]
+			});
+			if (mapped.isErr()) throw mapped.error;
+			expect(mapped.value.errors[0]).toMatchObject({
+				category: ScanErrorCategory.SCANNER_ERROR, firstLedger: 63, lastLedger: 63
+			});
+		});
+
 		it('should successfully map valid DTO to domain', () => {
 			const result = mapper.toDomain(validScanDTO);
 			expect(result.isOk()).toBe(true);

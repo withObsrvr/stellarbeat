@@ -211,7 +211,8 @@ it('should return urls with historyErrors', async function () {
 						new Date(),
 						10,
 						true,
-						[],
+						[{ url: 'https://gap.co', category: 'MISSING_FILE', count: 1,
+							message: 'missing', firstLedger: 63, lastLedger: 63 }],
 						false
 					),
 					new HistoryArchiveScan(
@@ -219,8 +220,9 @@ it('should return urls with historyErrors', async function () {
 						new Date(),
 						new Date(),
 						10,
-						false,
-						[],
+						true,
+						[{ url: 'https://nogap.co', category: 'SCANNER_ERROR', count: 1,
+							message: 'unsupported entry', firstLedger: 63, lastLedger: 63 }],
 						false
 					)
 				])

@@ -13,6 +13,7 @@
 		"test:unit:scp-simulation": "jest --testPathIgnorePatterns '\\.integration\\.test' --testPathPattern 'scp-simulation' --maxWorkers=50%",
 		"test:unit:frontend": "jest --testPathIgnorePatterns '\\.integration\\.test' --testPathPattern 'frontend' --maxWorkers=50%",
 		"test:unit:crawler": "jest --testPathIgnorePatterns '\\.integration\\.test' --testPathPattern 'crawler' --maxWorkers=50%",
+		"test:history-delivery": "node scripts/history-delivery.mjs",
 		"test:unit:history-scanner": "jest --testPathIgnorePatterns '\\.integration\\.test' --testPathPattern 'apps/history-scanner' --maxWorkers=50%",
 		"test:unit:backend": "jest --testPathIgnorePatterns '\\.integration\\.test' --testPathPattern 'apps/backend' --maxWorkers=50%",
 		"tu": "pnpm test:unit",

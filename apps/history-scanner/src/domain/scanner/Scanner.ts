@@ -107,6 +107,8 @@ export class Scanner {
 				: scanSettings.toLedger;
 
 		const allErrors: ScanError[] = [];
+		// Keep the resumable cursor separate from the range traversal header.
+		let blockedAt: LedgerHeader | undefined;
 		const scannedBucketHashes = new Set<string>();
 
 		while (rangeFromLedger < scanSettings.toLedger) {
@@ -166,8 +168,9 @@ export class Scanner {
 					);
 
 					return {
-						latestLedgerHeader,
+						latestLedgerHeader: blockedAt ?? latestLedgerHeader,
 						errors: [
+							...this.aggregateErrors(allErrors, url.value),
 							new ScanError(
 								ScanErrorType.TYPE_CONNECTION,
 								url.value,
@@ -185,6 +188,19 @@ export class Scanner {
 				// Note: Using concat instead of push(...) to avoid stack overflow with large error arrays
 				for (const error of rangeResult.value.errors) {
 					allErrors.push(error);
+				}
+
+				if (!blockedAt && rangeResult.value.errors.length) {
+					// A bucket or scanner error without bounds cannot authorize
+					// advancing anywhere in this range. Keep the prior hash paired.
+					const limit = rangeResult.value.errors.reduce(
+						(end, error) => Math.min(end, error.firstLedger == null
+							? latestLedgerHeader.ledger : error.firstLedger - 1),
+						rangeResult.value.latestLedgerHeader?.ledger ?? rangeFromLedger
+					);
+					blockedAt = limit > latestLedgerHeader.ledger
+						? { ledger: limit }
+						: { ...latestLedgerHeader };
 				}
 
 				latestLedgerHeader.ledger = rangeResult.value.latestLedgerHeader
@@ -212,7 +228,7 @@ export class Scanner {
 		}
 
 		return {
-			latestLedgerHeader,
+			latestLedgerHeader: blockedAt ?? latestLedgerHeader,
 			errors: this.aggregateErrors(allErrors, url.value)
 		};
 	}
@@ -251,12 +267,6 @@ export class Scanner {
 		const verificationErrors = errors.filter(
 			(e) => e.type === ScanErrorType.TYPE_VERIFICATION
 		);
-
-		// If there's any connection error, just return the first one
-		// (connection errors typically mean the scan couldn't proceed)
-		if (connectionErrors.length > 0) {
-			return [connectionErrors[0]];
-		}
 
 		// Aggregate verification errors by category
 		const aggregations = new Map<
@@ -323,7 +333,7 @@ export class Scanner {
 			);
 		}
 
-		return aggregatedErrors;
+		return aggregatedErrors.concat(connectionErrors);
 	}
 
 	private buildAggregatedMessage(
@@ -358,7 +368,7 @@ export class Scanner {
 		fromLedger: number,
 		toLedger: number
 	): Promise<Result<RangeScanResult, ScanError>> {
-		for (let attempt = 1; attempt <= this.maxRetries; attempt++) {
+		for (let attempt = 1; ; attempt++) {
 			const delay = this.baseRetryDelayMs * Math.pow(2, attempt - 1);
 			this.logger.info('Retrying range scan after connection error', {
 				url: url.value,
@@ -376,24 +386,12 @@ export class Scanner {
 				return result;
 			}
 
-			if (result.isErr()) {
-				this.logger.warn('Retry attempt failed with error', {
-					url: url.value,
-					attempt,
-					error: result.error.message
-				});
-			}
+			this.logger.warn('Retry attempt failed with error', {
+				url: url.value,
+				attempt,
+				error: result.error.message
+			});
+			if (attempt >= this.maxRetries) return result;
 		}
-
-		// All retries failed - return connection error
-		this.logger.error('All retry attempts failed', {
-			url: url.value,
-			fromLedger,
-			toLedger,
-			attempts: this.maxRetries
-		});
-
-		// Return the last failed result to preserve any error details
-		return rangeScanner.scan(url, fromLedger, toLedger);
 	}
 }

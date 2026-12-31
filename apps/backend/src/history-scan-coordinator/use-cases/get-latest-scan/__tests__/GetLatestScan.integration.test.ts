@@ -230,6 +230,7 @@ describe('scan with multiple verification errors', () => {
 		expect(scanOrError.isOk()).toBeTruthy();
 		if (!scanOrError.isOk()) return;
 
+		expect(scanOrError.value?.incomplete).toBe(true);
 		// The GetLatestScan filters to only TYPE_VERIFICATION errors
 		// Check that this filtering is working
 		expect(scanOrError.value?.errors.length).toBeGreaterThan(0);

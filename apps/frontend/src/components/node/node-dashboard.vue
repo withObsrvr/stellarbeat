@@ -6,16 +6,13 @@
     </UiAlert>
 
     <UiAlert
-      :show="NodeWarningDetector.nodeHasWarning(selectedNode, network)"
+      :show="otherWarnings.length > 0"
       variant="warning"
     >
       <strong>Detected warning(s)</strong>
       <ul class="pl-3 ml-0">
         <li
-          v-for="reason in NodeWarningDetector.getNodeWarningReasons(
-            selectedNode,
-            network,
-          )"
+          v-for="reason in otherWarnings"
           :key="reason"
         >
           {{ reason }}.
@@ -23,27 +20,22 @@
       </ul>
     </UiAlert>
 
+    <UiAlert :show="!!historyArchiveScan?.incomplete" variant="info">
+      <strong>History scan incomplete</strong> Radar could not complete verification. Earlier findings are shown below when available.
+    </UiAlert>
     <UiAlert :show="hasArchiveDefect" variant="warning">
       <strong>History archive issue details</strong>
       <br />
       <p v-if="archiveErrors.length > 0">
-        Archive verification errors detected. Start repair at ledger
-        {{ historyArchiveScan?.latestVerifiedLedger }} with
+        Review the reported findings before planning repairs with
         <a
           href="https://github.com/stellar/go/tree/master/tools/stellar-archivist"
           target="_blank"
           >Stellar Archivist</a
-        >
-        and purge your cache afterwards.
+        >.
       </p>
       <p v-else>
-        Verification error in history archive detected. Repair with
-        <a
-          href="https://github.com/stellar/go/tree/master/tools/stellar-archivist"
-          target="_blank"
-          >Stellar Archivist</a
-        >
-        and purge your cache afterwards.
+        The network reports a history issue. Awaiting scan details.
       </p>
       <history-archive-error-list
         v-if="historyArchiveScan"
@@ -218,7 +210,6 @@ const nodeMeasurementStore = useNodeMeasurementsStore();
 const network = store.network;
 const selectedNode = computed(() => store.selectedNode);
 
-const fetchingLatestHistoryArchiveScan = ref(false);
 const historyArchiveScan = ref<HistoryArchiveScan | null>(null);
 
 // Errors that are genuinely about the archive, versus faults in Radar's own
@@ -227,33 +218,29 @@ const historyArchiveScan = ref<HistoryArchiveScan | null>(null);
 const archiveErrors = computed(() => historyArchiveScan.value?.archiveErrors ?? []);
 const scannerErrors = computed(() => historyArchiveScan.value?.scannerErrors ?? []);
 
+const otherWarnings = computed(() => selectedNode.value
+  ? NodeWarningDetector.getNodeWarningReasons(selectedNode.value, network)
+      .filter(reason => reason !== "History archive issue detected")
+  : []);
+
 // Fall back to the node-level flag until a scan is loaded, but once we have one,
 // suppress the archive warning if every error was the scanner's fault.
 const hasArchiveDefect = computed(() => {
   if (!selectedNode.value) return false;
   const flagged = network.historyArchiveHasError(selectedNode.value);
   if (!historyArchiveScan.value) return flagged;
-  return flagged && archiveErrors.value.length > 0;
+  return archiveErrors.value.length > 0;
 });
 
-async function fetchHistoryArchiveScan() {
-  if (!selectedNode.value) return;
-
-  if (!selectedNode.value.historyUrl) return;
-
-  fetchingLatestHistoryArchiveScan.value = true;
-  historyArchiveScan.value = await historyArchiveScanRepository.findLatest(
-    selectedNode.value.historyUrl,
-  );
-
-  fetchingLatestHistoryArchiveScan.value = false;
-}
-
 watch(
-  selectedNode,
-  () => {
-    if (selectedNode.value && selectedNode.value.historyUrl)
-      fetchHistoryArchiveScan();
+  () => selectedNode.value?.historyUrl,
+  async (url, _, onCleanup) => {
+    historyArchiveScan.value = null;
+    if (!url) return;
+    let current = true;
+    onCleanup(() => { current = false; });
+    const result = await historyArchiveScanRepository.findLatest(url);
+    if (current) historyArchiveScan.value = result;
   },
   { immediate: true },
 );

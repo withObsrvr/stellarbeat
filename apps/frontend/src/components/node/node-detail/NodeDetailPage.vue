@@ -102,19 +102,15 @@ const tabs = computed(() => {
 // History archive scan
 const historyArchiveScan = ref<HistoryArchiveScan | null>(null);
 
-async function fetchHistoryArchiveScan() {
-  if (!selectedNode.value) return;
-  if (!selectedNode.value.historyUrl) return;
-  historyArchiveScan.value = await historyArchiveScanRepository.findLatest(
-    selectedNode.value.historyUrl,
-  );
-}
-
 watch(
-  selectedNode,
-  () => {
-    if (selectedNode.value && selectedNode.value.historyUrl)
-      fetchHistoryArchiveScan();
+  () => selectedNode.value?.historyUrl,
+  async (url, _, onCleanup) => {
+    historyArchiveScan.value = null;
+    if (!url) return;
+    let current = true;
+    onCleanup(() => { current = false; });
+    const result = await historyArchiveScanRepository.findLatest(url);
+    if (current) historyArchiveScan.value = result;
   },
   { immediate: true },
 );

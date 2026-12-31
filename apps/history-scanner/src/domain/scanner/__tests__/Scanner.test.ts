@@ -91,10 +91,30 @@ it('should collect verification errors from successful scans', async () => {
 
 	expect(scan.errors.length).toBeGreaterThan(0);
 	expect(scan.errors[0]?.type).toEqual(ScanErrorType.TYPE_VERIFICATION);
-	expect(scan.latestScannedLedger).toEqual(200);
+	expect(scan.latestScannedLedger).toEqual(0);
 });
 
 describe('connection error handling', () => {
+	it.each([true, false])('retains the first finding and cursor when a later range fails: %s', async (fails) => {
+		const ranges = mock<ArchivistRangeScanner>();
+		const url = createDummyHistoryBaseUrl();
+		const finding = new ScanError(ScanErrorType.TYPE_VERIFICATION, url.value,
+			'checkpoint failure', 1, ScanErrorCategory.LEDGER_HEADER_HASH, 63, 63);
+		ranges.scan.mockResolvedValueOnce(ok({
+			latestLedgerHeader: { ledger: 62 }, errors: [finding], exitCode: 2
+		})).mockResolvedValue(fails
+			? err(new ScanError(ScanErrorType.TYPE_CONNECTION, url.value, 'offline'))
+			: ok({ latestLedgerHeader: { ledger: 200, hash: 'later' }, errors: [], exitCode: 0 }));
+		const pending = getScanner(ranges).perform(new Date(), ScanJob.newScanChain(url, 0, 200, 1));
+		await jest.advanceTimersByTimeAsync(210000);
+		const scan = await pending;
+		expect(scan.latestScannedLedger).toBe(62);
+		expect(scan.latestScannedLedgerHeaderHash).toBeNull();
+		expect(scan.errors[0]).toMatchObject({ category: ScanErrorCategory.LEDGER_HEADER_HASH, firstLedger: 63 });
+		expect(scan.errors.map(e => e.type)).toEqual(fails ? [ScanErrorType.TYPE_VERIFICATION, ScanErrorType.TYPE_CONNECTION] : [ScanErrorType.TYPE_VERIFICATION]);
+		expect(ranges.scan).toHaveBeenCalledTimes(fails ? 5 : 2);
+	});
+
 	beforeEach(() => {
 		jest.useFakeTimers();
 	});
@@ -180,7 +200,7 @@ describe('connection error handling', () => {
 
 		const scanPromise = scanner.perform(new Date(), scanJob);
 
-		// Advance through all retry delays (30s, 60s, 120s) + final attempt
+		// Advance through all retry delays (30s, 60s, 120s)
 		await jest.advanceTimersByTimeAsync(30000);
 		await jest.advanceTimersByTimeAsync(60000);
 		await jest.advanceTimersByTimeAsync(120000);
@@ -192,8 +212,8 @@ describe('connection error handling', () => {
 		expect(scan.errors[0]?.type).toEqual(ScanErrorType.TYPE_CONNECTION);
 		expect(scan.errors[0]?.category).toEqual(ScanErrorCategory.CONNECTION);
 		expect(scan.errors[0]?.message).toContain('Scan aborted');
-		// Initial call + 3 retries + final check = 5 calls
-		expect(rangeScanner.scan).toHaveBeenCalledTimes(5);
+		// Initial call + 3 retries = 4 calls
+		expect(rangeScanner.scan).toHaveBeenCalledTimes(4);
 	});
 
 	it('should not retry on exit code 1 (verification error)', async () => {

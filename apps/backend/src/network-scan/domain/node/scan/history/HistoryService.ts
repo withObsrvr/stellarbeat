@@ -204,7 +204,7 @@ export class HistoryService {
 		const scanResult = await this.historyArchiveScanService.findLatestScans();
 		if (scanResult.isErr()) return err(scanResult.error);
 		const scansWithErrors = new Set(
-			scanResult.value.filter((scan) => scan.hasError).map((scan) => scan.url)
+			scanResult.value.filter((scan) => scan.hasArchiveError).map((scan) => scan.url)
 		);
 		this.logger.info('History archive errors', {
 			urls: Array.from(scansWithErrors)
